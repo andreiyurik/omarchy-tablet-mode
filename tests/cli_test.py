@@ -859,6 +859,68 @@ class LockTest(CliTestCase):
         self.assertFalse(released(None, False))
 
 
+class CleanupTest(CliTestCase):
+    def test_cleanup_command_runs_the_cleanup_handler(self):
+        with mock.patch.object(self.cli.sys, "argv",
+                               ["omarchy-tablet-mode", "cleanup"]), \
+                mock.patch.object(self.cli, "cmd_cleanup", return_value=0) as cleanup:
+            self.assertEqual(self.cli.main(), 0)
+        cleanup.assert_called_once_with()
+
+    def test_cleanup_does_nothing_while_the_plugin_is_enabled(self):
+        with mock.patch.object(self.cli, "plugin_enabled", return_value=True), \
+                mock.patch.object(self.cli, "restore") as restore:
+            self.assertEqual(self.cli.cmd_cleanup(), 0)
+        restore.assert_not_called()
+
+    def test_cleanup_waits_for_the_daemon_lock_before_restoring(self):
+        import fcntl
+
+        os.makedirs(self.cli.STATE_DIR, exist_ok=True)
+        holder = open(self.cli.DAEMON_LOCK, "a+")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+
+        def release_daemon(_seconds):
+            fcntl.flock(holder, fcntl.LOCK_UN)
+
+        with mock.patch.object(self.cli, "plugin_enabled", return_value=False), \
+                mock.patch.object(self.cli.time, "monotonic", side_effect=[0, 0.1]), \
+                mock.patch.object(self.cli.time, "sleep", side_effect=release_daemon), \
+                mock.patch.object(self.cli, "restore") as restore:
+            self.assertEqual(self.cli.cmd_cleanup(timeout=1), 0)
+        restore.assert_called_once_with()
+
+    def test_cleanup_does_not_restore_after_the_plugin_is_reenabled(self):
+        import fcntl
+
+        os.makedirs(self.cli.STATE_DIR, exist_ok=True)
+        holder = open(self.cli.DAEMON_LOCK, "a+")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+
+        with mock.patch.object(self.cli, "plugin_enabled", side_effect=[False, True]), \
+                mock.patch.object(self.cli.time, "monotonic", return_value=0), \
+                mock.patch.object(self.cli, "restore") as restore:
+            self.assertEqual(self.cli.cmd_cleanup(timeout=1), 0)
+        restore.assert_not_called()
+
+    def test_cleanup_times_out_without_restoring_while_the_daemon_is_alive(self):
+        import fcntl
+
+        os.makedirs(self.cli.STATE_DIR, exist_ok=True)
+        holder = open(self.cli.DAEMON_LOCK, "a+")
+        self.addCleanup(holder.close)
+        fcntl.flock(holder, fcntl.LOCK_EX)
+
+        with mock.patch.object(self.cli, "plugin_enabled", return_value=False), \
+                mock.patch.object(self.cli.time, "monotonic", side_effect=[0, 1]), \
+                mock.patch.object(self.cli, "log"), \
+                mock.patch.object(self.cli, "restore") as restore:
+            self.assertEqual(self.cli.cmd_cleanup(timeout=0.5), 1)
+        restore.assert_not_called()
+
+
 class SensorProxyTest(CliTestCase):
     def test_status_says_whether_iio_sensor_proxy_is_installed(self):
         policy = os.path.join(self.home, "net.hadess.SensorProxy.conf")

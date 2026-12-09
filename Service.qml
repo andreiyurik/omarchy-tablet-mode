@@ -129,4 +129,6 @@ Item {
     id: rotateProc
     onExited: root.refresh()
   }
+
+  Component.onDestruction: Quickshell.execDetached([root.cli, "cleanup"])
 }
